@@ -251,11 +251,37 @@
     </div>
     <button class="btn" id="setup-btn" onclick="bevestig2FASetup()">2FA activeren & verder</button>
   </div>
+
+  <!-- View: nieuw wachtwoord na de resetlink (patch 115) -->
+  <div id="view-nieuw-ww" class="view">
+    <div style="font-family:'Barlow Condensed',sans-serif;font-weight:800;font-size:22px;margin-bottom:8px;">🔑 Nieuw wachtwoord kiezen</div>
+    <div style="font-size:13px;color:var(--muted);margin-bottom:20px;">Kies een nieuw wachtwoord. Daarna ga je meteen door naar de app.</div>
+    <div class="fout" id="nieuw-ww-fout"></div>
+    <div class="field"><label>Nieuw wachtwoord (min. 8 tekens)</label>
+      <input type="password" id="nieuw-ww" placeholder="••••••••" autocomplete="new-password"></div>
+    <div class="field"><label>Wachtwoord herhalen</label>
+      <input type="password" id="nieuw-ww2" placeholder="••••••••" autocomplete="new-password"
+        onkeydown="if(event.key==='Enter') bewaarNieuwWachtwoord()"></div>
+    <button class="btn" id="nieuw-ww-btn" onclick="bewaarNieuwWachtwoord()">Wachtwoord opslaan & verder</button>
+  </div>
 </div>
 
 <script>
 const SUPA_URL = "https://wntxmxvjvnishwkwvkux.supabase.co";
 const SUPA_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6IndudHhteHZqdm5pc2h3a3d2a3V4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzUyMTU4MTUsImV4cCI6MjA5MDc5MTgxNX0.0udcgomCHH_Tyg_uXzuXfr99eE2aHP9UVYF50MppcLw";
+// patch 115: komt de bezoeker via de link "wachtwoord vergeten"? Dit moet vóór createClient, want
+// Supabase haalt deze gegevens meteen uit het adres. De keuze blijft bewaard bij herladen van dit tabblad.
+const HERSTEL_SLEUTEL = "sprint_wachtwoord_herstel";
+const linkGegevens = new URLSearchParams(window.location.hash.slice(1));
+if (linkGegevens.get("type") === "recovery") zetHerstel(true);
+const linkFout = linkGegevens.get("error_code") || linkGegevens.get("error") || "";
+function zetHerstel(aan) {
+  try { aan ? sessionStorage.setItem(HERSTEL_SLEUTEL, "1") : sessionStorage.removeItem(HERSTEL_SLEUTEL); } catch (e) {}
+}
+function isHerstel() {
+  try { return sessionStorage.getItem(HERSTEL_SLEUTEL) === "1"; } catch (e) { return false; }
+}
+
 const sb = supabase.createClient(SUPA_URL, SUPA_KEY);
 
 let totpFactorId = null;
@@ -327,9 +353,13 @@ function offlineKopieAanwezig() {
     sessionStorage.setItem("sprint_offline_doorgestuurd", "1");
     window.location.href = "app.html"; return;
   }
-  if (!session) return;
+  if (!session) {
+    zetHerstel(false);   // patch 115
+    if (linkFout) toonFout("login-fout", "Deze link is verlopen of al gebruikt. Vraag via \"Wachtwoord vergeten?\" een nieuwe aan.");
+    return;
+  }
   const { data: aal } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
-  if (aal?.currentLevel === "aal2") { window.location.href = "app.html"; return; }
+  if (aal?.currentLevel === "aal2") { naarApp(); return; }
   // patch 105: ingelogd maar de tweede stap nog niet gedaan. Met een ingestelde 2FA
   // vragen we de code; zonder ingestelde 2FA starten we de instelling (verplicht).
   const { data: factors } = await sb.auth.mfa.listFactors();
@@ -380,6 +410,7 @@ async function login() {
   const ww    = document.getElementById("login-ww").value;
   if (!email || !ww) { toonFout("login-fout", "Vul e-mail en wachtwoord in."); return; }
   bezig("login-btn", true);
+  zetHerstel(false);   // patch 115: gewoon inloggen, dus geen nieuw wachtwoord vragen
   const { error } = await sb.auth.signInWithPassword({ email, password: ww });
   bezig("login-btn", false);
   if (error) { toonFout("login-fout", "Inloggen mislukt: controleer je e-mail en wachtwoord."); return; }
@@ -412,7 +443,7 @@ async function verifieer2FA() {
   const { error } = await sb.auth.mfa.verify({ factorId: totpFactorId, challengeId: ch.id, code });
   bezig("totp-btn", false);
   if (error) { toonFout("totp-fout", "Ongeldige code. Probeer opnieuw."); return; }
-  window.location.href = "app.html";
+  naarApp();
 }
 
 // ── Registreren ───────────────────────────────────────────────
@@ -516,6 +547,32 @@ async function bevestig2FASetup() {
   const { error } = await sb.auth.mfa.verify({ factorId: totpFactorId, challengeId: ch.id, code });
   bezig("setup-btn", false);
   if (error) { toonFout("setup-fout", "Ongeldige code. Probeer opnieuw."); return; }
+  naarApp();
+}
+
+// ── Nieuw wachtwoord na de resetlink (patch 115) ──────────────
+// Na de tweede stap (2FA): via de resetlink eerst een nieuw wachtwoord kiezen, anders meteen de app in.
+function naarApp() {
+  if (isHerstel()) { toonView("view-nieuw-ww"); document.getElementById("nieuw-ww").focus(); return; }
+  window.location.href = "app.html";
+}
+
+async function bewaarNieuwWachtwoord() {
+  toonFout("nieuw-ww-fout", "");
+  const ww  = document.getElementById("nieuw-ww").value;
+  const ww2 = document.getElementById("nieuw-ww2").value;
+  if (ww.length < 8) { toonFout("nieuw-ww-fout", "Wachtwoord moet minimaal 8 tekens zijn."); return; }
+  if (ww !== ww2) { toonFout("nieuw-ww-fout", "Wachtwoorden komen niet overeen."); return; }
+  bezig("nieuw-ww-btn", true, "Opslaan…");
+  const { error } = await sb.auth.updateUser({ password: ww });
+  bezig("nieuw-ww-btn", false);
+  if (error) {
+    toonFout("nieuw-ww-fout", error.code === "same_password"
+      ? "Dit is je huidige wachtwoord. Kies een ander wachtwoord."
+      : "Wachtwoord opslaan mislukt: " + error.message);
+    return;
+  }
+  zetHerstel(false);
   window.location.href = "app.html";
 }
 </script>

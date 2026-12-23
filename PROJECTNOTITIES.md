@@ -1,5 +1,5 @@
 # Sprint U16 — Projectnotities
-*AV Sprint Breda · Laatste update: 23 december 2026 (patch 114)*
+*AV Sprint Breda · Laatste update: 23 december 2026 (patch 115)*
 
 ---
 
@@ -45,6 +45,15 @@ Row Level Security zorgt dat trainers alleen data zien van hun eigen categorieë
 ---
 
 ## ⚠️ Bekende technische beslissingen
+
+### Patch 115: Opstelling verhuist mee met het programma (patch 115, dec 2026)
+
+- **Programma wijzigen:** altijd via `vervangProgramma(cid, wid, { M: [...], V: [...] })`, nooit los met delete + insert. De opstelling is bewaard op rijnummer (`ploeg_rij_plek`), dus elke programmawijziging moet de sleutels omzetten. Koppelen gaat op onderdeel + startgroep, daarna op onderdeel alleen.
+- **Volgorde:** `order("starttijd")` moet overal gelijk blijven waar programma en opstelling samen worden gelezen; een extra sortering toevoegen zou bestaande opstellingen verschuiven.
+- **Beperking:** heeft een andere trainer dezelfde opstelling nog openstaan terwijl jij het programma wijzigt, dan kan die bij opslaan nog de oude rijnummers wegschrijven.
+- **Wedstrijddag:** afgelopen competitiewedstrijden blijven 14 dagen in de lijst (`renderWedstrijddagLijst`); ouder via de knop op de afgelopen kaart.
+- **Resetlink:** `index.html` leest `type=recovery` uit het adres vóór `createClient` en bewaart dat in `sessionStorage` (`sprint_wachtwoord_herstel`). `naarApp()` toont dan eerst `#view-nieuw-ww`.
+- **Terugdraaien:** Revert op de commit van patch 115. Een revert verandert geen opgeslagen gegevens.
 
 ### Patch 114: Robuuster (patch 114, dec 2026)
 

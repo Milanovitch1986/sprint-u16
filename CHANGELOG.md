@@ -6,6 +6,32 @@ Formaat gebaseerd op [Keep a Changelog](https://keepachangelog.com/nl/1.0.0/).
 
 ---
 
+## [december 2026 — patch 115] — 2026-12-23
+
+### 🔧 Opstelling schuift niet meer mee, later afronden, nieuw wachtwoord via de resetlink
+
+<!--RELEASENOTE
+versie: Patch 115
+titel: 🔧 Opstelling blijft kloppen als je het programma wijzigt
+type: bugfix
+tags: opstelling, wedstrijddag, programma
+beschrijving: Wijzig je het programma nadat de opstelling is opgeslagen, dan blijven de atleten nu bij hun eigen onderdeel staan. Verdwijnt er een onderdeel waar atleten op staan, dan krijg je eerst een waarschuwing met namen. Een competitiewedstrijd kun je nu ook na de wedstrijddag nog afronden. En via "Wachtwoord vergeten" kies je nu meteen een nieuw wachtwoord.
+-->
+
+Aanleiding: de controle van de app op 23 december 2026 (stand patch 113). **Geen databasewijziging.**
+
+**1. Opstelling en programma (`app.html`).** Een opstelling is bewaard op rijnummer van het programma (`A_0_0`). Werd het programma daarna gewijzigd of opnieuw geïmporteerd, dan schoven atleten zonder melding naar een ander onderdeel. Nieuw: `vervangProgramma()` vervangt het programma en verhuist de opgeslagen opstellingen mee (`koppelProgrammaRijen()`, `verhuisOpstelling()`). Alle drie de plekken gebruiken dit: het programmavenster, de PDF-import en de finale-import. Vervalt er een onderdeel waar atleten op staan, dan vraagt de app eerst om bevestiging, met namen. Mislukt het opslaan, dan wordt het oude programma teruggezet. Een opstelling die nog openstond wordt bij het openen van een programma gesloten (`sluitOpenOpstelling()`), omdat die anders alsnog verkeerd kon worden opgeslagen.
+
+**2. Later afronden (`app.html`).** Competitiewedstrijden verdwenen de dag erna van Wedstrijddag. Ze blijven daar nu twee weken staan onder "Pas gespeeld". Voor oudere wedstrijden staat de knop Wedstrijddag op de kaart onder Wedstrijden → Afgelopen.
+
+**3. Wachtwoord vergeten (`index.html`).** Na de resetlink en de 2FA-code verschijnt nu eerst het scherm "Nieuw wachtwoord kiezen". Een verlopen of al gebruikte link geeft een duidelijke melding.
+
+**Let op.** Opstellingen die vóór deze patch al zijn verschoven, worden niet hersteld; controleer die zelf.
+
+**Getest.** `node --check` geldig; alle 35 tests slagen (4 nieuw in `tests/programma.test.js`). In een echte browser met een nagebootste database: onderdeel toevoegen en verwijderen, annuleren, storing tijdens het opslaan, beide imports (het opslaan, niet het lezen van een bestand), afronden een dag later en de resetlink. Niet getest: de echte Supabase, een echte resetmail en een echte telefoon.
+
+---
+
 ## [december 2026 — patch 114] — 2026-12-23
 
 ### 🛡️ Robuuster: PR's veilig vervangen, foutmelding, PDF-lek dicht, keep-alive blijft aan

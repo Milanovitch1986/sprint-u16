@@ -6172,11 +6172,14 @@ function wedstrijdKaartHtml(w, afgelopen) {
   const finaleBadge = w.is_finale ? `<span class="finale-badge">🏆 FINALE</span>` : "";
   const over = afgelopen ? "" : wedstrijdOverTekst(w.datum);
   const overBadge = over ? `<span class="wedstrijd-over${over === "Vandaag" || over === "Morgen" ? " wedstrijd-over-nu" : ""}">${over}</span>` : "";
-  // Afgelopen kaarten hebben geen knoppen: de hele kaart opent de opstelling
-  // in alleen-lezen-modus.
+  // Afgelopen kaarten: de hele kaart opent de opstelling in alleen-lezen-modus. Alleen de knop
+  // Wedstrijddag staat erop, zodat je achteraf nog kunt afronden (patch 115).
   const kaartKlik = afgelopen ? ` onclick="bekijkOpstelling('${w.id}')" style="cursor:pointer;" title="Klik om de opstelling te bekijken"` : "";
   const onderkant = afgelopen
-    ? `<div class="wedstrijd-bekijk">👁️ Bekijk opstelling</div>`
+    ? `<div class="wedstrijd-bekijk">👁️ Bekijk opstelling</div>
+       <div class="wedstrijd-acties">
+         <button class="btn btn-ghost btn-sm wedstrijd-live-knop" onclick="event.stopPropagation();openWedstrijddag('${w.id}')" title="Resultaten bekijken, aanvullen of de wedstrijd afronden">🏟️ Wedstrijddag</button>
+       </div>`
     : `<div class="wedstrijd-acties">
         <button class="btn btn-ghost btn-sm" onclick="openWedstrijdModal('${w.id}')">✏️ Bewerken</button>
         <button class="btn btn-ghost btn-sm" onclick="openProgrammaVanWedstrijd('${w.id}')">📋 Programma</button>
@@ -6330,6 +6333,7 @@ async function deleteWedstrijd() {
 // Stelt de actieve wedstrijd in en opent het programma-modal
 // zonder naar de opstelling-tab te gaan.
 async function openProgrammaVanWedstrijd(wedstrijdId) {
+  sluitOpenOpstelling();   // patch 115
   actiefWedstrijdId = wedstrijdId;
   // Laad het programma voor deze wedstrijd (standaard geslacht M, of huidig actief)
   if (!actiefGeslacht) actiefGeslacht = "M";
@@ -6673,6 +6677,132 @@ function updateProgrammaType(sel) {
   groepSel.style.display = type === "technisch" ? "" : "none";
 }
 
+// ── Programma vervangen zonder de opstelling te verschuiven (patch 115) ──
+// Een opstelling is bewaard op rijnummer van het programma (A_0_0 = ploeg A, rij 0, plek 0).
+// Verandert het programma, dan veranderen ook de rijnummers. Daarom verhuist elke atleet hier
+// mee met zijn onderdeel. Wijzig het programma dus ALTIJD via vervangProgramma().
+
+// Koppelt elke oude programmarij aan de nieuwe rij van hetzelfde onderdeel. Eerst op onderdeel +
+// startgroep, daarna op onderdeel alleen (startgroep gewijzigd). Geeft { oudNr: nieuwNr }.
+function koppelProgrammaRijen(oud, nieuw) {
+  const disc = r => String(r.discipline || "").trim().toLowerCase();
+  const groep = r => disc(r) + "|" + (r.startgroep || "");
+  const koppeling = {}, bezet = new Set();
+  [groep, disc].forEach(sleutel => {
+    oud.forEach((o, i) => {
+      if (koppeling[i] !== undefined) return;
+      const j = nieuw.findIndex((n, k) => !bezet.has(k) && sleutel(n) === sleutel(o));
+      if (j >= 0) { koppeling[i] = j; bezet.add(j); }
+    });
+  });
+  return koppeling;
+}
+
+// Zet de data van één ploeg om naar de nieuwe rijnummers. "vervallen" bevat de plekken
+// waarvan het onderdeel niet meer in het programma staat.
+function verhuisOpstelling(data, ploeg, oud, koppeling) {
+  const nieuw = {}, vervallen = [];
+  Object.entries(data || {}).forEach(([sleutel, atleetId]) => {
+    const m = sleutel.match(/^([A-Z]+)_(\d+)_(\d+)$/);
+    if (!atleetId || !m || m[1] !== ploeg || !oud[m[2]]) return;
+    const j = koppeling[m[2]];
+    if (j === undefined) vervallen.push({ ploeg, atleetId, discipline: oud[m[2]].discipline });
+    else nieuw[`${ploeg}_${j}_${m[3]}`] = atleetId;
+  });
+  return { data: nieuw, vervallen };
+}
+
+// Vervangt het programma van een wedstrijd voor de geslachten in perGeslacht ({ M: [...], V: [...] })
+// en verhuist de opgeslagen opstellingen mee. Verdwijnt er een onderdeel waar atleten op staan, dan
+// vraagt de app eerst om bevestiging. Geeft false als de gebruiker annuleert.
+async function vervangProgramma(cid, wid, perGeslacht) {
+  const geslachten = Object.keys(perGeslacht);
+  const leesProgramma = async (g) => {
+    // Zelfde volgorde als overal waar de opstelling wordt gelezen
+    const { data, error } = await sb.from("programma").select("*")
+      .eq("categorie_id", cid).eq("wedstrijd_id", wid).eq("geslacht", g).order("starttijd");
+    if (error) throw error;
+    return data || [];
+  };
+  const wisProgramma = async (g) => {
+    const { error } = await sb.from("programma").delete()
+      .eq("categorie_id", cid).eq("wedstrijd_id", wid).eq("geslacht", g);
+    if (error) throw error;
+  };
+  const voegToe = async (rijen) => {
+    if (!rijen.length) return;
+    const { error } = await sb.from("programma").insert(rijen);
+    if (error) throw error;
+  };
+
+  // 1) Huidige stand lezen en kijken of er atleten hun plek verliezen
+  const { data: opst, error: oErr } = await sb.from("opstelling").select("*")
+    .eq("categorie_id", cid).eq("wedstrijd_id", wid);
+  if (oErr) throw oErr;
+  const ploegen = (opst || []).filter(o => o.ploeg !== "RES" && geslachten.includes(o.geslacht)
+    && Object.values(o.data || {}).some(Boolean));
+  const oud = {}, vervallen = [];
+  for (const g of geslachten) {
+    oud[g] = await leesProgramma(g);
+    const koppeling = koppelProgrammaRijen(oud[g], perGeslacht[g]);
+    ploegen.filter(o => o.geslacht === g).forEach(o =>
+      vervallen.push(...verhuisOpstelling(o.data, o.ploeg, oud[g], koppeling).vervallen));
+  }
+  if (vervallen.length) {
+    const regels = vervallen.map(v => {
+      const a = atleten.find(x => String(x.id) === String(v.atleetId));
+      return `• ${a ? a.naam : "Onbekende atleet"}: ${v.discipline} (ploeg ${v.ploeg})`;
+    });
+    const ok = await bevestig("Onderdeel vervalt",
+      `Deze atleten staan in de opstelling bij een onderdeel dat niet meer in het programma staat. Hun plek bij dat onderdeel vervalt:\n\n${regels.join("\n")}\n\nDe rest van de opstelling blijft staan. Doorgaan?`);
+    if (!ok) return false;
+  }
+
+  // 2) Programma vervangen en de opstelling meeverhuizen; bij een fout de oude stand terugzetten
+  const gewijzigd = [];
+  try {
+    for (const g of geslachten) {
+      await wisProgramma(g);
+      gewijzigd.push(g);
+      await voegToe(perGeslacht[g]);
+    }
+    const rijen = [];
+    for (const g of geslachten) {
+      const vanG = ploegen.filter(o => o.geslacht === g);
+      if (!vanG.length) continue;
+      const koppeling = koppelProgrammaRijen(oud[g], await leesProgramma(g));
+      vanG.forEach(o => rijen.push({
+        categorie_id: cid, wedstrijd_id: wid, geslacht: g, ploeg: o.ploeg,
+        data: verhuisOpstelling(o.data, o.ploeg, oud[g], koppeling).data
+      }));
+    }
+    if (rijen.length) {
+      const { error } = await sb.from("opstelling").upsert(rijen, { onConflict: "categorie_id,wedstrijd_id,geslacht,ploeg" });
+      if (error) throw error;
+    }
+  } catch (e) {
+    try {
+      for (const g of gewijzigd) { await wisProgramma(g); await voegToe(oud[g]); }
+    } catch (e2) {
+      console.warn("Oude programma terugzetten mislukt:", e2.message);
+      throw new Error("het programma is misschien maar half opgeslagen. Controleer het programma en de opstelling zodra je weer verbinding hebt. (" + e.message + ")");
+    }
+    throw e;
+  }
+  return true;
+}
+
+// Sluit een nog geopende opstelling. Die hoort bij het programma van vóór de wijziging (of zelfs bij
+// een andere wedstrijd) en zou bij opslaan alsnog verkeerd terechtkomen.
+function sluitOpenOpstelling() {
+  const stap2 = document.getElementById("opstelling-stap2");
+  delete stap2.dataset.stap;
+  stap2.style.display = "none";
+  document.getElementById("opstelling-stap1").style.display = "";
+  opstellingData = {};
+  opstellingAlleenLezen = false;
+}
+
 async function saveProgrammaModal() {
   const cid = actieveCategorie?.id;
   const rijen = document.querySelectorAll(".programma-rij");
@@ -6687,28 +6817,17 @@ async function saveProgrammaModal() {
     items.push({ discipline: disc, type, starttijd: tijd || null, startgroep });
   });
   try {
-    // Verwijder bestaande programmarijen voor deze wedstrijd/geslacht combo
-    const { error: delErr } = await sb.from("programma")
-      .delete()
-      .eq("categorie_id", cid)
-      .eq("wedstrijd_id", actiefWedstrijdId)
-      .eq("geslacht", actiefGeslacht);
-    if (delErr) throw delErr;
-
-    if (items.length) {
-      const rows = items.map(item => ({
-        categorie_id: cid,
-        wedstrijd_id: actiefWedstrijdId,
-        geslacht:     actiefGeslacht,
-        discipline:   item.discipline,
-        type:         item.type,
-        starttijd:    item.starttijd,
-        duur:         item.duur,
-        startgroep:   item.startgroep || null
-      }));
-      const { error: insErr } = await sb.from("programma").insert(rows);
-      if (insErr) throw insErr;
-    }
+    // patch 115: de opstelling verhuist mee met het programma (zie vervangProgramma)
+    const rows = items.map(item => ({
+      categorie_id: cid,
+      wedstrijd_id: actiefWedstrijdId,
+      geslacht:     actiefGeslacht,
+      discipline:   item.discipline,
+      type:         item.type,
+      starttijd:    item.starttijd,
+      startgroep:   item.startgroep || null
+    }));
+    if (!await vervangProgramma(cid, actiefWedstrijdId, { [actiefGeslacht]: rows })) return;
 
     programma = items;
     programma.sort((a,b) => (a.starttijd||"").localeCompare(b.starttijd||""));
@@ -8588,9 +8707,14 @@ function renderWedstrijddagLijst() {
   const competitie = wedstrijden.filter(w => !w.is_open && !isWedstrijdAfgelopen(w))
     .sort((a, b) => (a.datum || "9999").localeCompare(b.datum || "9999")); // eerstvolgende bovenaan
 
+  // patch 115: pas gespeelde wedstrijden blijven twee weken in beeld, zodat je ze later nog kunt afronden
+  const grens = okDatum(-14);
+  const pasGespeeld = wedstrijden.filter(w => !w.is_open && isWedstrijdAfgelopen(w) && w.datum >= grens)
+    .sort((a, b) => b.datum.localeCompare(a.datum)); // meest recente bovenaan
+
   const datumTekst = (w) => formatDatumBereik(w.datum, w.einddatum);
 
-  const kaart = (w) => {
+  const kaart = (w, actie = "Live resultaten invoeren →") => {
     const finaleBadge = w.is_finale ? `<span class="finale-badge">🏆 FINALE</span>` : "";
     return `
       <div class="wedstrijd-card${w.is_finale ? " is-finale" : ""}" onclick="openWedstrijddag('${w.id}')" style="cursor:pointer;" title="Open de wedstrijddag">
@@ -8599,7 +8723,7 @@ function renderWedstrijddagLijst() {
           ${finaleBadge}
         </div>
         <div style="color:var(--muted);font-size:13px;margin-top:4px;">📅 ${esc(datumTekst(w))}${w.locatie ? " · 📍 " + esc(w.locatie) : ""}</div>
-        <div style="color:var(--accent);font-size:13px;margin-top:8px;font-weight:600;">🏟️ Live resultaten invoeren →</div>
+        <div style="color:var(--accent);font-size:13px;margin-top:8px;font-weight:600;">🏟️ ${actie}</div>
       </div>`;
   };
 
@@ -8622,9 +8746,14 @@ function renderWedstrijddagLijst() {
   // Competitiewedstrijden — kop altijd tonen, kaarten in een eigen raster onder de kop.
   html += `<div class="wd-lijst-sectie">Competitiewedstrijden</div>`;
   if (competitie.length) {
-    html += `<div class="grid">` + competitie.map(kaart).join("") + `</div>`;
+    html += `<div class="grid">` + competitie.map(w => kaart(w)).join("") + `</div>`;
   } else {
     html += `<div style="color:var(--muted);font-size:13px;padding:4px 0 8px;">Geen aankomende competitiewedstrijden. Voeg er een toe via het tabblad Wedstrijden, of maak er een aan met de knop ➕ Open wedstrijd bovenaan.</div>`;
+  }
+
+  if (pasGespeeld.length) {
+    html += `<div class="wd-lijst-sectie">Pas gespeeld — nog af te ronden?</div>`;
+    html += `<div class="grid">` + pasGespeeld.map(w => kaart(w, "Resultaten aanvullen of afronden →")).join("") + `</div>`;
   }
 
   // Open wedstrijden — eigen sectie eronder, alleen tonen als er zijn.
@@ -13037,11 +13166,6 @@ async function slaImportOp() {
   btn.textContent = "Bezig…";
 
   try {
-    const { error: delErr } = await sb.from("programma").delete()
-      .eq("categorie_id", cid)
-      .eq("wedstrijd_id", pdfImportWedstrijdId);
-    if (delErr) throw delErr;
-
     const rijM = pdfImportResultaatM.map(item => ({
       categorie_id: cid,
       wedstrijd_id: pdfImportWedstrijdId,
@@ -13061,22 +13185,13 @@ async function slaImportOp() {
       startgroep:   item.startgroep || null
     }));
 
-    const alleRijen = [...rijM, ...rijV];
-    if (alleRijen.length) {
-      const { error: insErr } = await sb.from("programma").insert(alleRijen);
-      if (insErr) throw insErr;
+    // patch 115: de opstelling verhuist mee met het programma (zie vervangProgramma)
+    if (!await vervangProgramma(cid, pdfImportWedstrijdId, { M: rijM, V: rijV })) {
+      btn.disabled = false;
+      btn.textContent = "✅ Importeren";
+      return;
     }
-
-    if (String(actiefWedstrijdId) === String(pdfImportWedstrijdId)) {
-      const { data } = await sb.from("programma").select("*")
-        .eq("categorie_id", cid)
-        .eq("wedstrijd_id", pdfImportWedstrijdId)
-        .eq("geslacht", actiefGeslacht)
-        .order("starttijd", { ascending: true });
-      programma = data || [];
-      renderProgrammaOverzicht();
-      renderPloegen();
-    }
+    if (String(actiefWedstrijdId) === String(pdfImportWedstrijdId)) sluitOpenOpstelling();
 
     closeModal("pdfImportModal");
     toast(`Programma geïmporteerd ✓ (${rijM.length} jongens · ${rijV.length} meisjes)`);
@@ -13550,8 +13665,9 @@ async function slaFinaleImportOp() {
   btn.textContent = "Bezig…";
 
   try {
+    const perGeslacht = {};   // alleen het gekozen geslacht wordt overschreven
     for (const g of doelen) {
-      const rijen = (g === "M" ? finaleParsedM : finaleParsedV).map(item => ({
+      perGeslacht[g] = (g === "M" ? finaleParsedM : finaleParsedV).map(item => ({
         categorie_id: cid,
         wedstrijd_id: finaleImportWedstrijdId,
         geslacht:     g,
@@ -13560,31 +13676,14 @@ async function slaFinaleImportOp() {
         starttijd:    item.starttijd || null,
         startgroep:   item.startgroep || null
       }));
-
-      // Alleen het gekozen geslacht overschrijven
-      const { error: delErr } = await sb.from("programma").delete()
-        .eq("categorie_id", cid)
-        .eq("wedstrijd_id", finaleImportWedstrijdId)
-        .eq("geslacht", g);
-      if (delErr) throw delErr;
-
-      if (rijen.length) {
-        const { error: insErr } = await sb.from("programma").insert(rijen);
-        if (insErr) throw insErr;
-      }
     }
-
-    // Herlaad de opstelling-tab als deze wedstrijd/geslacht actief is
-    if (String(actiefWedstrijdId) === String(finaleImportWedstrijdId) && doelen.includes(actiefGeslacht)) {
-      const { data } = await sb.from("programma").select("*")
-        .eq("categorie_id", cid)
-        .eq("wedstrijd_id", finaleImportWedstrijdId)
-        .eq("geslacht", actiefGeslacht)
-        .order("starttijd", { ascending: true });
-      programma = data || [];
-      renderProgrammaOverzicht();
-      renderPloegen();
+    // patch 115: de opstelling verhuist mee met het programma (zie vervangProgramma)
+    if (!await vervangProgramma(cid, finaleImportWedstrijdId, perGeslacht)) {
+      btn.disabled = false;
+      btn.textContent = "✅ Importeren";
+      return;
     }
+    if (String(actiefWedstrijdId) === String(finaleImportWedstrijdId)) sluitOpenOpstelling();
 
     closeModal("finaleImportModal");
     const aantalM = doelen.includes("M") ? finaleParsedM.length : 0;
