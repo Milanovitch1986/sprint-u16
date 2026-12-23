@@ -6,6 +6,32 @@ Formaat gebaseerd op [Keep a Changelog](https://keepachangelog.com/nl/1.0.0/).
 
 ---
 
+## [december 2026 — patch 114] — 2026-12-23
+
+### 🛡️ Robuuster: PR's veilig vervangen, foutmelding, PDF-lek dicht, keep-alive blijft aan
+
+<!--RELEASENOTE
+versie: Patch 114
+titel: 🛡️ App robuuster: PR's gaan niet meer verloren
+type: bugfix
+tags: techniek, prestaties
+beschrijving: Bij het vervangen van een PR slaat de app nu eerst de nieuwe op en wist pas daarna de oude. Valt de verbinding halverwege weg, dan ben je de oude PR dus niet meer kwijt. Gaat er onverwacht iets mis, dan zie je nu een melding in plaats van dat er niets gebeurt. Verder is een bekend beveiligingslek in de PDF-lezer dichtgezet en blijft de dagelijkse database-ping vanzelf aanstaan.
+-->
+
+Aanleiding: de robuustheidsanalyse van 17 december 2026 (stand patch 113); Milanovitch koos de punten 1, 3, 4 en 5. **Geen databasewijziging.**
+
+**1. PR veilig vervangen (`app.html`).** Op drie plekken werd een PR vervangen door eerst de oude te wissen en daarna de nieuwe op te slaan: PR's invoeren per atleet (`saveBulkPR`), de PR-import met "PR verbeterd" (`verwerkLangeLijst`) en het bijwerken van PR's bij het afronden van een wedstrijd (`verwerkWdAfronden`). Mislukte het opslaan (bijv. geen bereik), dan was de PR weg; een mislukte wis werd bovendien niet gezien. Nieuw: `vervangPRVeilig(cid, oudeIds, nieuweRij)` slaat eerst de nieuwe rij op en wist pas daarna de oude id's. Mislukt het opslaan, dan blijft alles zoals het was. Mislukt het wissen, dan staat de oude PR er nog naast (onschuldig: de beste telt) en wordt die bij de volgende vervanging opgeruimd.
+
+**3. PDF-lezer (`app.html`).** pdf.js 3.11.174 heeft een bekend lek (CVE-2024-4367, opgelost in 4.2.67): een kwaadaardig PDF-bestand kan JavaScript uitvoeren. De aanbevolen tijdelijke oplossing is toegepast: `getDocument({ data, isEvalSupported: false })`. Overstappen op pdf.js 4.x is een grotere wijziging (andere manier van laden) en is niet nodig zolang deze instelling uit staat.
+
+**5. Algemene foutvanger (`app.html`).** Nieuw: `meldOnverwachteFout()` met luisteraars op `error` en `unhandledrejection`. Een fout die nergens werd opgevangen gaf vroeger geen melding; nu verschijnt "Er ging iets mis: …" (of de bekende "Geen verbinding"-melding van patch 109). Ruis wordt overgeslagen (browserextensies, "Script error.", ResizeObserver, AbortError, mislukt laden van een plaatje) en er komt hooguit één melding per 4 seconden.
+
+**4. Keep-alive blijft aan (`.github/workflows/supabase-keepalive.yml`).** GitHub zet geplande workflows in een openbare repository uit na 60 dagen zonder commit; dan stopt de ping en kan Supabase de database pauzeren. Nieuwe stap "Workflow actief houden": roept met `GITHUB_TOKEN` (`permissions: actions: write`) de API `PUT /actions/workflows/supabase-keepalive.yml/enable` aan, zoals gangbare keep-alive-acties doen. Mislukt die stap, dan geeft hij alleen een waarschuwing; de ping zelf blijft bepalend voor groen of rood.
+
+**Getest.** `node --check` geldig; alle tests slagen (31, waarvan 6 nieuw in `tests/robuustheid.test.js`: oude PR blijft bij mislukt opslaan, volgorde opslaan-dan-wissen, mislukt wissen, foutvanger met ruisfilter en verbindingsmelding, `isEvalSupported: false`, opstarten zonder fouten). Niet te testen zonder echte omgeving: het gedrag tegen de echte Supabase, de foutvanger in een echte browser en de nieuwe workflowstap (die draait pas bij de eerstvolgende geplande run of via "Run workflow").
+
+---
+
 ## [november 2026 — patch 113] — 2026-11-11
 
 ### 🔒 Beveiliging: Excel-bibliotheek bijgewerkt naar 0.20.3

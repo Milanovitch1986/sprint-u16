@@ -1,5 +1,5 @@
 # Sprint U16 — Projectnotities
-*AV Sprint Breda · Laatste update: 11 november 2026 (patch 113)*
+*AV Sprint Breda · Laatste update: 23 december 2026 (patch 114)*
 
 ---
 
@@ -45,6 +45,14 @@ Row Level Security zorgt dat trainers alleen data zien van hun eigen categorieë
 ---
 
 ## ⚠️ Bekende technische beslissingen
+
+### Patch 114: Robuuster (patch 114, dec 2026)
+
+- **PR vervangen:** altijd via `vervangPRVeilig(cid, oudeIds, nieuweRij)`: eerst insert, dan pas delete van de oude id's. Nooit meer "eerst wissen, dan opslaan". Kan er een dubbele PR (oud + nieuw) blijven staan als het wissen mislukt; de app neemt overal de beste, dus dat is onschuldig.
+- **Foutvanger:** `meldOnverwachteFout()` + `error`/`unhandledrejection`-luisteraars direct na `toast()`. Geeft een melding als er toch een fout uit een knop "ontsnapt". Ruisfilter en maximaal één melding per 4 s. Wordt een melding onterecht vaak getoond: filter uitbreiden in deze functie.
+- **pdf.js:** blijft 3.11.174 met `isEvalSupported: false` (CVE-2024-4367). Bij een upgrade naar 4.x of hoger: ES-module-laadwijze en de worker-URL aanpassen, en de instelling mag dan blijven staan.
+- **Keep-alive:** extra stap die de workflow via de API opnieuw aanzet (tegen het automatisch uitzetten na 60 dagen zonder commit in een openbare repository).
+- **Terugdraaien:** Revert op de commit van patch 114.
 
 ### Patch 110: Automatische tests (patch 110, nov 2026)
 

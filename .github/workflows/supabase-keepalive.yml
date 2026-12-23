@@ -20,6 +20,10 @@ on:
     - cron: "0 22 * * *"   # 's avonds 22:00 UTC
   workflow_dispatch:          # maakt handmatig starten mogelijk
 
+# patch 114: rechten voor de stap "Workflow actief houden" hieronder (alleen deze repository).
+permissions:
+  actions: write
+
 jobs:
   ping:
     runs-on: ubuntu-latest
@@ -47,4 +51,26 @@ jobs:
           else
             echo "FOUT Ping mislukt (status ${status}). Controleer de workflow." >&2
             exit 1
+          fi
+
+      # patch 114: GitHub zet geplande workflows in een openbare repository vanzelf uit als
+      # er 60 dagen geen commit is geweest. Dan stopt de ping en pauzeert Supabase de
+      # database. Deze stap zet de workflow elke keer opnieuw "aan" via de GitHub-API,
+      # waardoor die teller steeds opnieuw begint. Lukt dit een keer niet, dan faalt de
+      # ping hierboven niet; je krijgt alleen een waarschuwing in het logboek.
+      - name: Workflow actief houden (tegen automatisch uitzetten na 60 dagen)
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          status=$(curl -s -o antwoord.txt -w "%{http_code}" -X PUT \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/supabase-keepalive.yml/enable")
+          echo "HTTP-status: ${status}"
+          if [ "${status}" = "204" ]; then
+            echo "OK Workflow blijft actief."
+          else
+            cat antwoord.txt
+            echo "::warning::Workflow actief houden lukte niet (status ${status})."
           fi

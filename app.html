@@ -3485,6 +3485,60 @@ function toast(msg, type = "ok", duur = 3000) {
   el._t = setTimeout(() => { el.className = ""; }, duur);
 }
 
+// patch 114: algemene foutvanger. Een fout die nergens anders wordt opgevangen, gaf vroeger
+// geen enkele melding (de knop "deed gewoon niets"). Nu verschijnt een korte melding.
+// Ruis wordt overgeslagen: fouten uit browserextensies, "Script error." zonder details,
+// ResizeObserver-meldingen en afgebroken verzoeken. Hooguit één melding per 4 seconden.
+let _laatsteFoutMelding = 0;
+function meldOnverwachteFout(fout, bron) {
+  try {
+    const tekst = String((fout && (fout.message || fout.reason)) || fout || "").trim();
+    if (!tekst || tekst === "Script error.") return;
+    if (/ResizeObserver loop/i.test(tekst)) return;
+    if (fout && fout.name === "AbortError") return;
+    if (bron && /^(chrome|moz|safari)(-web)?-extension:/i.test(bron)) return;
+    console.error("Onverwachte fout:", fout);
+    const nu = Date.now();
+    if (nu - _laatsteFoutMelding < 4000) return;
+    _laatsteFoutMelding = nu;
+    if (typeof isVerbindingsTekst === "function" && isVerbindingsTekst(tekst)) {
+      toast(tekst, "err");   // toast() maakt hier zelf de "Geen verbinding"-melding van
+    } else {
+      toast("Er ging iets mis: " + tekst.slice(0, 140) + ". Probeer het opnieuw of herlaad de pagina.", "err", 6000);
+    }
+  } catch (_) { /* de foutvanger zelf mag nooit een fout geven */ }
+}
+window.addEventListener("error", e => {
+  if (e && e.target && e.target !== window) return;   // mislukt laden van een plaatje/script: geen melding
+  meldOnverwachteFout(e && (e.error || e.message), e && e.filename);
+});
+window.addEventListener("unhandledrejection", e => {
+  meldOnverwachteFout(e && e.reason, "");
+});
+
+// patch 114: een PR veilig vervangen. Eerst wordt de nieuwe PR opgeslagen; pas als dat
+// gelukt is, worden de oude PR('s) van dezelfde atleet en hetzelfde onderdeel gewist.
+// Valt de verbinding halverwege weg, dan blijft de oude PR dus gewoon bestaan (vroeger:
+// eerst wissen, dan opslaan, waardoor de PR helemaal weg kon zijn).
+// Lukt het wissen van de oude niet, dan staat de oude er nog naast; dat is onschuldig
+// (de beste telt) en wordt bij de volgende keer vervangen alsnog opgeruimd.
+async function vervangPRVeilig(cid, oudeIds, nieuweRij) {
+  const { data, error } = await sb.from("prestaties").insert(nieuweRij).select().single();
+  if (error) throw error;
+  prestaties.push({ ...data, atleetId: data.atleet_id });
+  const ids = (oudeIds || []).filter(id => String(id) !== String(data.id));
+  if (ids.length) {
+    const { error: delErr } = await sb.from("prestaties").delete().eq("categorie_id", cid).in("id", ids);
+    if (delErr) {
+      console.warn("Oude PR kon niet worden gewist (nieuwe staat er wel)", delErr.message);
+    } else {
+      const weg = ids.map(String);
+      prestaties = prestaties.filter(p => !weg.includes(String(p.id)));
+    }
+  }
+  return data;
+}
+
 // ── Sync ──────────────────────────────────────────────────────
 async function syncAll() {
   const btn = document.getElementById("syncBtn");
@@ -4568,29 +4622,20 @@ async function saveBulkPR() {
     const resultaat = normaliserenResultaat(rawVal, disc);
     const eenheid = getPREenheid(disc);
 
-    // Verwijder alle bestaande PRs voor deze atleet+discipline, voeg nieuw toe
+    // patch 114: eerst de nieuwe PR opslaan, pas daarna de oude wissen (zie vervangPRVeilig)
     try {
-      // Verwijder bestaande
-      const bestaande = prestaties.filter(p =>
-        String(p.atleetId) === String(atleetId) &&
-        p.discipline.trim().toLowerCase() === disc.trim().toLowerCase()
-      );
-      if (bestaande.length) {
-        const ids = bestaande.map(p => p.id);
-        await sb.from("prestaties").delete().eq("categorie_id", cid).in("id", ids);
-        prestaties = prestaties.filter(p => !ids.map(String).includes(String(p.id)));
-      }
-      // Voeg nieuw toe
-      const { data, error } = await sb.from("prestaties").insert({
+      const ids = prestaties
+        .filter(p => String(p.atleetId) === String(atleetId) &&
+                     p.discipline.trim().toLowerCase() === disc.trim().toLowerCase())
+        .map(p => p.id);
+      await vervangPRVeilig(cid, ids, {
         categorie_id: cid,
         atleet_id: atleetId,
         discipline: disc,
         resultaat,
         eenheid,
         datum: vandaag,
-      }).select().single();
-      if (error) throw error;
-      prestaties.push({ ...data, atleetId: data.atleet_id });
+      });
       opgeslagen++;
     } catch(e) {
       console.warn("Fout bij opslaan PR", disc, e.message);
@@ -5166,17 +5211,14 @@ Doorgaan?`);
       const isVerbetering = isTijd ? nieuweWaarde < besteWaarde : nieuweWaarde > besteWaarde;
       if (isVerbetering) {
         try {
-          await sb.from("prestaties").delete().eq("id", beste.id).eq("categorie_id", actieveCategorie.id);
-          prestaties = prestaties.filter(p => String(p.id) !== String(beste.id));
-          const { data, error } = await sb.from("prestaties").insert({
+          // patch 114: eerst de nieuwe PR opslaan, pas daarna de oude wissen
+          await vervangPRVeilig(actieveCategorie.id, [beste.id], {
             categorie_id: actieveCategorie.id, atleet_id: atleet.id,
             discipline: item.disc, resultaat: item.resultaat,
             eenheid: isTijd ? "sec" : "m",
             datum: item.datum || vandaag,
             locatie: item.datum || "", notities: `PR verbeterd (was: ${beste.resultaat})`
-          }).select().single();
-          if (error) throw error;
-          prestaties.push({ ...data, atleetId: data.atleet_id });
+          });
           verbeterd++;
         } catch(e) { console.warn("Fout PR update", item.disc, e.message); }
       } else { overgeslagen++; }
@@ -10279,25 +10321,19 @@ async function verwerkWdAfronden() {
     if (!chk || !chk.checked) continue;
     const k = wdAfrondKandidaten[i];
     try {
-      // Zelfde aanpak als de PR-import: gerichte DELETE vóór de insert.
+      // patch 114: eerst de nieuwe PR opslaan, pas daarna de oude wissen (zie vervangPRVeilig)
       const ids = prestaties
         .filter(p => String(p.atleetId) === String(k.atleetId) &&
                      p.discipline.trim().toLowerCase() === k.discipline.trim().toLowerCase())
         .map(p => p.id);
-      if (ids.length) {
-        await sb.from("prestaties").delete().eq("categorie_id", cid).in("id", ids);
-        prestaties = prestaties.filter(p => !ids.map(String).includes(String(p.id)));
-      }
-      const { data, error } = await sb.from("prestaties").insert({
+      await vervangPRVeilig(cid, ids, {
         categorie_id: cid,
         atleet_id:    k.atleetId,
         discipline:   k.discipline,
         resultaat:    k.nieuw,
         eenheid:      getPREenheid(k.discipline),
         datum
-      }).select().single();
-      if (error) throw error;
-      prestaties.push({ ...data, atleetId: data.atleet_id });
+      });
       bijgewerkt++;
     } catch(e) {
       console.warn("Fout bij PR-bijwerking", k.discipline, e.message);
@@ -12733,7 +12769,8 @@ async function verwerkPdfBestand(bestand) {
     pdfjsLib.GlobalWorkerOptions.workerSrc =
       "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
 
-    const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+    // patch 114: isEvalSupported uit, sluit het bekende pdf.js-lek CVE-2024-4367 af
+    const pdf = await pdfjsLib.getDocument({ data: buffer, isEvalSupported: false }).promise;
     statusEl.textContent = `PDF geladen (${pdf.numPages} pagina${pdf.numPages > 1 ? "'s" : ""}) — tekst extraheren…`;
 
     // Extraheer tekst per pagina, items gegroepeerd per y-positie (= per regel)
